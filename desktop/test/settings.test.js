@@ -8,7 +8,7 @@ const NO_CONTROLS = { next: ['key:190'], previous: ['key:188'], auto: ['key:191'
 test('normalizeSettings: defaults', () => {
   assert.deepEqual(normalizeSettings(undefined), {
     version: 1, source: 'input', input: null, output: null, muteWhen: 'electric', electricPlayer: 'spotify', pauseBehavior: 'vehicle', matchLoudness: true,
-    turnLook: TURN_LOOK_OFF, volume: 1, controls: NO_CONTROLS, voice: 'system', voiceVolume: 1, autoFollow: true, layers: {}, headFrom: 'game', axisLocks: { game: { yaw: false, pitch: false, roll: true }, vr: { yaw: false, pitch: false, roll: false }, telemetry: { yaw: false, pitch: false, roll: true } },
+    turnLook: TURN_LOOK_OFF, volume: 1, controls: NO_CONTROLS, voice: 'system', voiceVolume: 1, profileSelectionMode: 'manual', manualPresetKey: null, layers: {}, headFrom: 'game', axisLocks: { game: { yaw: false, pitch: false, roll: true }, vr: { yaw: false, pitch: false, roll: false }, telemetry: { yaw: false, pitch: false, roll: true } },
   });
 });
 
@@ -36,7 +36,7 @@ test('normalizeSettings keeps valid devices and drops junk', () => {
   });
   assert.deepEqual(settings, {
     version: 1, source: 'file', input: { id: 'cable', label: 'CABLE Output' }, output: null, muteWhen: 'engine', electricPlayer: 'spotify', pauseBehavior: 'muted', matchLoudness: false,
-    turnLook: TURN_LOOK_OFF, volume: 1, controls: NO_CONTROLS, voice: 'system', voiceVolume: 1, autoFollow: true, layers: {}, headFrom: 'game', axisLocks: { game: { yaw: false, pitch: false, roll: true }, vr: { yaw: false, pitch: false, roll: false }, telemetry: { yaw: false, pitch: false, roll: true } },
+    turnLook: TURN_LOOK_OFF, volume: 1, controls: NO_CONTROLS, voice: 'system', voiceVolume: 1, profileSelectionMode: 'manual', manualPresetKey: null, layers: {}, headFrom: 'game', axisLocks: { game: { yaw: false, pitch: false, roll: true }, vr: { yaw: false, pitch: false, roll: false }, telemetry: { yaw: false, pitch: false, roll: true } },
   });
   assert.equal(normalizeSettings({ source: 'radio' }).source, 'input');
   assert.equal(normalizeSettings({ muteWhen: 'electric' }).muteWhen, 'electric');
@@ -87,8 +87,13 @@ test('normalizeSettings: the camera modes and their locked axes', () => {
   });
 });
 
-test('normalizeSettings: Auto follows the vehicle unless turned off', () => {
-  assert.deepEqual([undefined, true, false, 'no', 0].map((v) => normalizeSettings({ autoFollow: v }).autoFollow), [true, true, false, true, true]);
+test('normalizeSettings: manual is the default and automatic is an explicit opt-in', () => {
+  assert.deepEqual([undefined, 'automatic', 'manual', 'no', true].map((v) => normalizeSettings({ profileSelectionMode: v }).profileSelectionMode),
+    ['manual', 'automatic', 'manual', 'manual', 'manual']);
+  assert.equal(normalizeSettings({ autoFollow: true }).profileSelectionMode, 'manual');
+  assert.equal(normalizeSettings({ manualPresetKey: 'p.12' }).manualPresetKey, 'p.12');
+  assert.equal(normalizeSettings({ manualPresetKey: 'file:default/cab.json' }).manualPresetKey, 'file:default/cab.json');
+  assert.equal(normalizeSettings({ manualPresetKey: 'bad' }).manualPresetKey, null);
 });
 
 test('stepVolume moves in 10 percentage-point steps up to 1000%', () => {

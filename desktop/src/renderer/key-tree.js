@@ -28,10 +28,18 @@ const FOLDER = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="tru
 const DRAG_TYPE = 'application/x-trucker-aux-preset';
 
 export function createKeyTree(root, actions) {
-  // Auto, a switch (settings.autoFollow): on, what plays follows the vehicle in the game, and a
-  // key or preset picked plays until you get out of the vehicle; off, what plays stays.
-  let autoOn = true;
-  const auto = el('button', { className: 'reg-auto', textContent: 'Auto', role: 'switch', onclick: () => actions.setAutoFollow(!autoOn) });
+  // Explicit profile selection mode, below the unused presets and outside their scroll area.
+  const automatic = el('input', { type: 'radio', name: 'profile-selection-mode', value: 'automatic' });
+  const manual = el('input', { type: 'radio', name: 'profile-selection-mode', value: 'manual' });
+  automatic.onchange = () => { if (automatic.checked) actions.setAutoFollow(true); };
+  manual.onchange = () => { if (manual.checked) actions.setAutoFollow(false); };
+  const modeHint = el('p', { className: 'hint' });
+  const mode = el('fieldset', { className: 'reg-profile-mode' }, [
+    el('legend', { textContent: 'Profile selection' }),
+    el('label', {}, [automatic, document.createTextNode('Select automatically by current vehicle')]),
+    el('label', {}, [manual, document.createTextNode('Choose manually')]),
+    modeHint,
+  ]);
   const undo = el('button', { textContent: '↶', title: 'Undo (Ctrl+Z)', onclick: () => actions.undo() });
   const redo = el('button', { textContent: '↷', title: 'Redo (Ctrl+Y)', onclick: () => actions.redo() });
   const share = el('button', { className: 'reg-file', textContent: 'Export…', title: 'Pick presets to save as files to share', onclick: () => actions.exportPresets() });
@@ -48,7 +56,7 @@ export function createKeyTree(root, actions) {
   const splitter = el('div', { className: 'reg-split', title: 'Drag to resize' });
   root.replaceChildren(
     // The title on a line of its own, so a narrow tree does not cut it; the buttons under it.
-    el('header', {}, [el('h2', { textContent: 'Preset Tree' }), auto, take, share, el('span', { className: 'spacer' }), undo, redo]),
+    el('header', {}, [el('h2', { textContent: 'Preset Tree' }), take, share, el('span', { className: 'spacer' }), undo, redo]),
     el('p', {
       className: 'hint',
       textContent: 'Click a key to play and edit it; right-click for more. A model lists its presets as rows ◆ under it (click one to play and edit it): "preset" yours, "default" comes with the app, or their labels; "+N" while folded. Another key is bold with such a mark when set there; the rest inherit. ● the vehicle in the game, ▶ what plays in Auto. Drag a preset onto a key to add it to its variants (Ctrl: a copy); Ctrl+C, Ctrl+V and Ctrl+D copy, paste and duplicate the preset picked here.',
@@ -56,6 +64,7 @@ export function createKeyTree(root, actions) {
     keysBox,
     splitter,
     unused,
+    mode,
   );
   // The right edge sets the panel's width (kept in this browser profile, between runs).
   const WIDTH_KEY = 'truckerAux.treeWidth';
@@ -93,7 +102,7 @@ export function createKeyTree(root, actions) {
     splitter.setPointerCapture(event.pointerId);
     const start = event.clientY;
     const height = unused.getBoundingClientRect().height;
-    const move = (e) => { unused.style.height = `${Math.max(60, Math.min(root.clientHeight - 160, height - (e.clientY - start)))}px`; };
+    const move = (e) => { unused.style.height = `${Math.max(60, Math.min(root.clientHeight - 160 - mode.offsetHeight, height - (e.clientY - start)))}px`; };
     const stop = () => {
       splitter.removeEventListener('pointermove', move);
       splitter.removeEventListener('pointerup', stop);
@@ -478,13 +487,11 @@ export function createKeyTree(root, actions) {
       lastPicked = picked;
       lastCurrent = current;
       lastPlaying = map.currentKey;
-      autoOn = history.autoFollow;
-      auto.classList.toggle('on', autoOn);
-      auto.classList.toggle('held', autoOn && !history.auto);
-      auto.setAttribute('aria-checked', String(autoOn));
-      if (!autoOn) auto.title = 'Auto is off: what plays stays when you get in another vehicle. Click to follow the vehicle in the game again';
-      else if (history.auto) auto.title = 'Auto is on: what plays follows the vehicle in the game. Click to keep what plays when you change vehicles';
-      else auto.title = 'Auto is on: what you picked plays until you get out of this vehicle (the card\'s Back to Auto: at once). Click to turn Auto off';
+      automatic.checked = history.autoFollow;
+      manual.checked = !history.autoFollow;
+      modeHint.textContent = !history.autoFollow
+        ? 'The selected profile stays active until you choose another.'
+        : history.auto ? 'Follows the vehicle in the game.' : 'The temporary selection stays until you leave this vehicle.';
       undo.disabled = !history.undo;
       redo.disabled = !history.redo;
       last = { map };

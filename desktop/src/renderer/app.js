@@ -15,7 +15,7 @@ import {
   addVariant, adoptPicked, adoptVehicle, allPresetKey, copyVariant, deleteVariant, moveVariant, alternatesOf, applyScope, chooseVariant, createPreset, currentScope, cycleVariant, deletePreset, dropAlternate, editLayout, exportFiles,
   importClashes, importPresets, isVariantOf, levelOf, pausePreset, resetDefault, resetPlan,
   keyPath, newAlternate, parseSelection, pickAlternate, planAssign, planScope, presetOptions, presetTree, rememberVehicle, resolvePlaying, scopeLabel, scopeLadder,
-  scopesOf, selectionValue, truckStatus, variantChoice, variantKey,
+  scopesOf, selectionValue, truckStatus, variantChoice, variantKey, holdManualSelection, restoreManualSelection,
 } from '../shared/presets.js';
 import { isCollectionKey } from '../shared/collection.js';
 import { ask } from './dialog.js';
@@ -37,13 +37,15 @@ const STATUS_PERIOD_MS = 100;
 
 const loaded = await window.aux.load();
 const linux = loaded.platform === 'linux';
+const initialStore = { ...loaded.store, collection: loaded.collection.collection };
 const state = {
   // The shared presets ride along in store.collection (presets.js); they are never saved.
-  store: { ...loaded.store, collection: loaded.collection.collection },
+  store: initialStore,
   collectionWarnings: loaded.collection.warnings, // files in presets/ that are not presets
   settings: loaded.settings,
 
-  selection: { mode: 'auto' },
+  selection: loaded.settings.profileSelectionMode === 'automatic'
+    ? { mode: 'auto' } : restoreManualSelection(initialStore, loaded.settings.manualPresetKey),
   truck: null,
   pose: null,
   silenced: false, // music muted: the vehicle is parked or the game paused (settings.muteWhen, pauseBehavior), or by hand
@@ -79,6 +81,8 @@ const state = {
 };
 let pauseSwitch = null;
 const playing = () => resolvePlaying(state.store, state.selection, state.truck);
+const autoFollow = () => state.settings.profileSelectionMode === 'automatic';
+const fallbackSelection = () => autoFollow() ? { mode: 'auto' } : restoreManualSelection(state.store, null);
 const order = () => playing().layout.speakers.map((s) => s.id);
 
 function syncEngine() {
@@ -244,7 +248,7 @@ function stepHistory(from, to) {
   state.store = { ...from.pop(), collection: state.store.collection };
   history.tag = null;
   if (state.selection.mode === 'truck' && !isCollectionKey(state.selection.key) && !state.store.presets[state.selection.key]) {
-    state.selection = { mode: 'auto' };
+    state.selection = fallbackSelection();
   }
   if (playing().key !== before) resetSession();
   else {
@@ -393,10 +397,10 @@ const PAUSE_SWITCH_MS = 350;
 function syncPauseMenu(pose) {
   const menu = Boolean(pose?.sdkActive) && (!state.inWorld || Boolean(pose.paused));
   const want = menu && state.settings.pauseBehavior === 'preset' && Boolean(pausePreset(state.store));
-  if (state.selection.mode !== 'auto' || Boolean(state.selection.pause) === want || pauseSwitch) return;
+  if (!autoFollow() || state.selection.mode !== 'auto' || Boolean(state.selection.pause) === want || pauseSwitch) return;
   pauseSwitch = setTimeout(() => {
     pauseSwitch = null;
-    if (state.selection.mode === 'auto') {
+    if (autoFollow() && state.selection.mode === 'auto') {
       const before = playing().key;
       state.selection = want ? { mode: 'auto', pause: true } : { mode: 'auto' };
       if (playing().key !== before) resetSession();
@@ -420,7 +424,7 @@ function setControl(action, ids) {
 // when Auto now plays what the pick plays, so nothing changes to the ear. A pick of another
 // preset stays (it is being edited); one tried with the cab's buttons gives way.
 function autoAfterSet() {
-  if (state.selection.mode === 'auto' || !state.truck) return;
+  if (!autoFollow() || state.selection.mode === 'auto' || !state.truck) return;
   const auto = resolvePlaying(state.store, { mode: 'auto' }, state.truck);
   if (state.selection.cycled || auto.key === playing().key) state.selection = { mode: 'auto' };
 }
@@ -615,20 +619,26 @@ const actions = {
     render();
   },
   selectPreset(value) {
+    // The Auto entry and the card's Back to Auto are explicit opt-ins, just like the mode selector.
+    if (value === 'auto') return actions.setAutoFollow(true);
     state.selection = parseSelection(value);
     resetSession();
     syncEngine();
     render();
   },
-  // Auto, the tree's toggle (settings.autoFollow): turned on, or by its binding, back to Auto at
-  // once; turned off, what plays now goes on when you change vehicles.
   setAutoFollow(on) {
-    if (on !== state.settings.autoFollow) {
-      state.settings = { ...state.settings, autoFollow: on };
-      saveSettings();
-    }
-    if (on) actions.selectPreset('auto');
-    else render();
+    const before = playing().key;
+    const mode = on ? 'automatic' : 'manual';
+    if (on) state.selection = { mode: 'auto' };
+    else state.selection = restoreManualSelection(state.store, before);
+    state.settings = {
+      ...state.settings, profileSelectionMode: mode,
+      ...(on ? {} : { manualPresetKey: state.selection.key }),
+    };
+    if (playing().key !== before) resetSession();
+    syncEngine();
+    saveSettings();
+    render();
   },
   // Copies what plays now into a new preset (not tied to a truck) and switches to it.
   newPreset() {
@@ -665,7 +675,8 @@ const actions = {
     const before = speakerIds();
     remember();
     state.store = chooseVariant(state.store, state.truck, key);
-    autoAfterSet();
+    if (autoFollow()) autoAfterSet();
+    else state.selection = { mode: 'truck', key, variantOf: state.truck.key };
     afterScopeChange(before);
   },
   // The tree's menu: one of a key's variants plays there (on the model of the vehicle in the
@@ -676,7 +687,10 @@ const actions = {
     remember();
     const inGame = state.truck?.key === scope;
     state.store = inGame ? chooseVariant(state.store, state.truck, key) : pickAlternate(state.store, scope, key);
-    if (inGame) autoAfterSet();
+    if (inGame) {
+      if (autoFollow()) autoAfterSet();
+      else state.selection = { mode: 'truck', key, variantOf: scope };
+    }
     afterScopeChange(before);
   },
   // Add current as variant: a copy of what plays now, labelled "new".
@@ -730,7 +744,7 @@ const actions = {
     const before = speakerIds();
     remember();
     state.store = resetDefault(state.store, scope);
-    if (state.selection.mode === 'truck' && !presetExists(state.selection.key)) state.selection = { mode: 'auto' };
+    if (state.selection.mode === 'truck' && !presetExists(state.selection.key)) state.selection = fallbackSelection();
     afterScopeChange(before);
   },
   // Delete in the tree: off the key, and gone when no other key uses it (a file of a model: hidden
@@ -739,7 +753,7 @@ const actions = {
     const before = speakerIds();
     remember();
     state.store = deleteVariant(state.store, scope, key);
-    if (state.selection.mode === 'truck' && state.selection.key === key && !presetExists(key)) state.selection = { mode: 'auto' };
+    if (state.selection.mode === 'truck' && state.selection.key === key && !presetExists(key)) state.selection = fallbackSelection();
     afterScopeChange(before);
   },
   // The tree's Copy and Paste; the keyboard's work on what is picked there (pickedScope).
@@ -855,7 +869,7 @@ const actions = {
     const before = speakerIds();
     remember();
     state.store = deletePreset(state.store, key);
-    if (state.selection.mode === 'truck' && state.selection.key === key) state.selection = { mode: 'auto' };
+    if (state.selection.mode === 'truck' && state.selection.key === key) state.selection = fallbackSelection();
     afterScopeChange(before);
   },
   // Unbind: the preset that plays leaves the scope it holds here (off the model as a variant,
@@ -941,7 +955,7 @@ const actions = {
     if (!confirm(`Delete the preset "${current.layout.name}"?${after}`)) return;
     remember();
     state.store = deletePreset(state.store, current.key);
-    state.selection = { mode: 'auto' };
+    state.selection = fallbackSelection();
     resetSession();
     syncEngine();
     scheduleSave();
@@ -1103,6 +1117,15 @@ import('./overview3d.js')
 
 let menuHistory = null; // what Edit › Undo / Redo were last told
 function render() {
+  // Save the actual preset, not a vehicle-dependent scope. This also handles copies made by
+  // editing shared profiles, undo/delete fallbacks, and changes made using the cab's buttons.
+  if (!autoFollow()) {
+    const key = playing().key;
+    if (key !== state.settings.manualPresetKey) {
+      state.settings = { ...state.settings, manualPresetKey: key };
+      saveSettings();
+    }
+  }
   const can = `${history.undo.length > 0} ${history.redo.length > 0}`;
   if (can !== menuHistory) {
     menuHistory = can;
@@ -1110,7 +1133,7 @@ function render() {
   }
   keyTree.update(
     { ...presetTree(state.store, state.truck, state.selection), currentKey: playing().key },
-    { undo: history.undo.length, redo: history.redo.length, auto: state.selection.mode === 'auto', autoFollow: state.settings.autoFollow },
+    { undo: history.undo.length, redo: history.redo.length, auto: state.selection.mode === 'auto', autoFollow: autoFollow() },
   );
   const current = playing();
   const { layout } = current;
@@ -1204,13 +1227,13 @@ const holdPause = createPauseHold();
 const cameraWatch = createCameraWatch();
 const fallbackWatch = createFallbackWatch();
 // presets/ changed: new, edited or removed shared files. A picked file that is gone
-// leaves the choice to Auto.
+// uses the all-vehicles fallback in Manual, or Auto when Automatic is selected.
 window.aux.onCollection(({ collection, warnings }) => {
   const before = playing().key;
   state.store = { ...state.store, collection };
   state.collectionWarnings = warnings;
   if (state.selection.mode === 'truck' && isCollectionKey(state.selection.key) && !collection[state.selection.key]) {
-    state.selection = { mode: 'auto' };
+    state.selection = fallbackSelection();
   }
   if (playing().key !== before) resetSession();
   syncEngine();
@@ -1235,25 +1258,18 @@ window.aux.onPose((pose) => {
     && (!a.variant || !b.variant || a.variant === b.variant) && (!a.plate || !b.plate || a.plate === b.plate);
   if (otherTruck || (truck?.centerX ?? null) !== (state.truck?.centerX ?? null)) {
     const left = state.truck;
+    const played = playing().key;
     state.truck = truck;
-    if (otherTruck) resetSession();
-    // Getting out of a cab (another vehicle, or the game gone). With Auto on (the tree's toggle,
-    // settings.autoFollow) the next vehicle plays in Auto; a preset of the cab's own that played by
-    // hand (picked, or tried with the cab's buttons) stays the cab's, remembered as a pick on the
-    // card is (by the hook, or your vehicle's plate), and another leaves the memories as they are.
-    // With Auto off what played goes on, held as picked, and nothing is remembered.
-    if (otherTruck && left && !sameCab(left, truck)) {
-      const played = resolvePlaying(state.store, state.selection, left).key;
-      if (state.settings.autoFollow) {
-        if (state.selection.mode !== 'auto' && isVariantOf(state.store, left, played)) {
-          remember();
-          state.store = chooseVariant(state.store, left, played);
-          scheduleSave();
-        }
-        state.selection = { mode: 'auto' };
-      } else if (state.selection.mode === 'auto') {
-        state.selection = { mode: 'truck', key: played };
+    if (otherTruck && autoFollow()) resetSession();
+    // Only Automatic follows the next vehicle or remembers a temporary pick on the old cab.
+    // Manual holds the exact preset across first connection, chassis/plate changes and disconnect.
+    if (autoFollow() && otherTruck && left && !sameCab(left, truck)) {
+      if (state.selection.mode !== 'auto' && isVariantOf(state.store, left, played)) {
+        remember();
+        state.store = chooseVariant(state.store, left, played);
+        scheduleSave();
       }
+      state.selection = { mode: 'auto' };
     }
     // Its name, game and brand name the model's scopes while you drive something else; a model
     // new to the app gets its first variant, a hook new to you remembers what it plays.
@@ -1262,6 +1278,8 @@ window.aux.onPose((pose) => {
       state.store = learned;
       scheduleSave();
     }
+    if (!autoFollow()) state.selection = holdManualSelection(state.store, state.selection, truck, played);
+    if (!autoFollow() && playing().key !== played) resetSession();
     syncEngine();
     render();
   }

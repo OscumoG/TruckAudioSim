@@ -202,6 +202,21 @@ export function resolvePlaying(store, selection, truck) {
   return { kind: kindOf(key), key, layout: presetLayout(store, key) };
 }
 
+// Restore a manual pick without consulting the current vehicle. If it was removed, use the
+// all-vehicles preset rather than silently switching back to automatic selection.
+export function restoreManualSelection(store, key) {
+  return { mode: 'truck', key: presetLayout(store, key) ? key : allPresetKey(store) };
+}
+
+// Telemetry may change the result of a selected scope (or learn a new vehicle's preset).
+// Keep the exact previously playing preset in manual mode, retaining scope editing when safe.
+export function holdManualSelection(store, selection, truck, key) {
+  if (selection.mode !== 'auto' && presetLayout(store, key) && resolvePlaying(store, selection, truck).key === key) {
+    return selection;
+  }
+  return restoreManualSelection(store, key);
+}
+
 // The file of a model that `from` is, or null.
 function fileOfModel(store, model, from) {
   const entry = isCollectionKey(from) ? store.collection?.[from] : null;
@@ -1272,7 +1287,7 @@ export function presetOptions(store, truck, selection = { mode: 'auto' }) {
     auto = playing ? `Auto — ${displayName(store, playing.key, truck)}${note}` : 'Auto';
   }
   const own = Object.keys(store.presets)
-    .filter((key) => key !== allPresetKey(store) || store.presets[key].name !== 'Sin perfil' || store.presets[key].speakers.length)
+    .filter((key) => key !== allPresetKey(store) || store.presets[key].name !== 'Sin perfil' || store.presets[key].speakers.length || selection.key === key)
     .map((key) => ({ value: `truck:${key}`, label: displayName(store, key, truck), key }));
   const byLabel = (a, b) => a.label.localeCompare(b.label);
   const assigned = own.filter((o) => scopesOf(store, o.key).length).sort(byLabel);

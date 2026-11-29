@@ -1,3 +1,9 @@
+# Próxima actualización — selección de perfiles
+
+- Selector **Profile selection** debajo de **Unused presets**: selección automática por vehículo o manual.
+- El modo manual es el predeterminado; conserva el perfil elegido al conectar, cambiar de vehículo, pausar o cerrar el juego, y al reiniciar la aplicación.
+- Si se elimina el perfil manual, se usa el perfil de todos los vehículos sin reactivar la selección automática.
+
 # v0.26.0 — acústica por vehículo y ecualizador
 
 - Rebotes de primer y segundo orden con absorción distinta para cristales, piso y tapicería.

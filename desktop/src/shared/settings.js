@@ -126,9 +126,11 @@ export function normalizeSettings(raw) {
     controls: normalizeControls(src.controls),
     voice: voiceMode(src.voice),
     voiceVolume: finite(src.voiceVolume) ? Math.round(Math.min(2, Math.max(0, src.voiceVolume)) * 100) / 100 : 1,
-    // Auto, the tree's toggle: getting out of a vehicle plays the next one's preset in Auto; off,
-    // what plays stays (app.js onPose).
-    autoFollow: src.autoFollow !== false,
+    // Manual is the default, including upgrades from the old implicit Auto switch.
+    // Automatic must be explicitly selected; the last manually played preset survives a restart.
+    profileSelectionMode: src.profileSelectionMode === 'automatic' ? 'automatic' : 'manual',
+    manualPresetKey: typeof src.manualPresetKey === 'string' && /^(p\.\d+|file:.+)$/.test(src.manualPresetKey)
+      ? src.manualPresetKey : null,
     // Extra layers (app.js): a preset playing another input at once, kept by its key.
     layers: normalizeLayers(src.layers),
   };
