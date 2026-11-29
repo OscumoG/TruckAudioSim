@@ -1,4 +1,4 @@
-# Próxima actualización — selección de perfiles
+# v0.26.1 — selección de perfiles
 
 - Selector **Profile selection** debajo de **Unused presets**: selección automática por vehículo o manual.
 - El modo manual es el predeterminado; conserva el perfil elegido al conectar, cambiar de vehículo, pausar o cerrar el juego, y al reiniciar la aplicación.

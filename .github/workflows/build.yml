@@ -11,12 +11,53 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Configure
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DTAS_REQUIRE_PYTHON_TESTS=ON
       - name: Build
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error --output-junit build/windows-x64-ctest.xml
+      - name: Assemble Windows desktop and test JavaScript
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          python tools/make-channel-identity.py
+          New-Item -ItemType Directory -Force bin-x64
+          Copy-Item build/Release/tas_spatial.exe, build/Release/tas_media_control.exe bin-x64/
+          Push-Location desktop
+          npm ci
+          npm test
+          npx --no-install electron-builder --win dir --x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      - name: Build Windows installer and portable EXE
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { $nsis = (Get-Command makensis.exe -ErrorAction Stop).Source }
+          $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          python desktop/installer/build.py desktop/out/win-unpacked "dist/TruckAudioSim-v$version-Setup-Windows-x64.exe" --makensis "$nsis"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python desktop/installer/build.py desktop/out/win-unpacked "dist/TruckAudioSim-v$version-Portable-Windows-x64.exe" --makensis "$nsis" --portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: TruckAudioSim-Windows-Setup-x64
+          path: dist/*-Setup-Windows-x64.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: TruckAudioSim-Windows-Portable-x64
+          path: dist/*-Portable-Windows-x64.exe
+          if-no-files-found: error
       - name: Save native test log
         if: always()
         uses: actions/upload-artifact@v4
@@ -59,3 +100,52 @@ jobs:
       - run: ctest --test-dir build-linux --output-on-failure
       - run: npm test
         working-directory: desktop
+
+  linux-packages:
+    if: github.event_name != 'pull_request'
+    needs: [windows, linux-desktop]
+    runs-on: ubuntu-24.04
+    container: debian:12
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          apt-get update
+          apt-get install -y ca-certificates curl git build-essential cmake pkg-config python3 libpulse-dev libmysofa-dev libmysofa1 imagemagick dpkg-dev xz-utils libfuse2 squashfs-tools
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: TruckAudioSim-win-x64-prototype
+          path: proton-helpers
+      - name: Compile and assemble Linux desktop
+        shell: bash
+        run: |
+          cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release -DTAS_BUILD_LINUX_DESKTOP=ON
+          cmake --build build-linux --parallel
+          python3 tools/make-channel-identity.py
+          npm ci --prefix desktop
+          bash desktop/linux/package.sh build-linux proton-helpers dist
+      - name: Generate DEB and AppImage
+        shell: bash
+        run: |
+          mkdir -p unpacked
+          tar -xzf dist/TruckAudioSim-v*-Linux-x64.tar.gz -C unpacked
+          curl --fail --location --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          export APPIMAGETOOL=/tmp/appimagetool
+          bash desktop/linux/distribute.sh unpacked/TruckAudioSim-v*-Linux-x64 dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TruckAudioSim-Linux-DEB-amd64
+          path: dist/*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TruckAudioSim-Linux-AppImage-x86_64
+          path: dist/*.AppImage
+          if-no-files-found: error
