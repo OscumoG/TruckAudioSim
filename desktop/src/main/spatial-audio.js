@@ -11,8 +11,11 @@ import { startLinuxMedia } from './linux-media.js';
 
 const execute = promisify(execFile);
 
-export function createSpatialAudio(engineDir, demoDir, notify) {
-  const linux = process.platform === 'linux';
+export function createSpatialAudio(engineDir, demoDir, notify, runtime = {}) {
+  const linux = (runtime.platform ?? process.platform) === 'linux';
+  const spawnChild = runtime.spawn ?? spawn;
+  const executeChild = runtime.execute ?? execute;
+  const switchTimeout = runtime.switchTimeout ?? 8000;
   const engine = path.join(engineDir, linux ? 'tas_binaural' : 'tas_spatial.exe');
   const mediaEngine = path.join(engineDir, 'tas_media_control.exe');
   const demo = path.join(demoDir, 'prueba_7_1_canales_48k.wav');
@@ -30,7 +33,7 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
       endpoints = await listLinuxDevices();
       return endpoints;
     }
-    const { stdout } = await execute(engine, ['--list-devices'], { windowsHide: true, timeout: 5000 });
+    const { stdout } = await executeChild(engine, ['--list-devices'], { windowsHide: true, timeout: 5000 });
     endpoints = parsePlaybackDevices(stdout);
     return endpoints;
   }
@@ -44,19 +47,47 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
     session.written.set(name, text);
   }
 
-  function close() {
+  async function stopEngine(session) {
+    const instance = session.instance;
+    if (!instance) return;
+    if (instance.exited) return instance.closed;
+    instance.stopping = true;
+    instance.child.stdin?.end();
+    // Diagnostic WAV playback has no control pipe. A stalled WASAPI stream has a short deadline.
+    const kill = setTimeout(() => instance.child.kill(), session.demo ? 0 : 800);
+    await instance.closed.finally(() => clearTimeout(kill));
+  }
+
+  function finishSession(session, error = '') {
+    if (session.finishing) return session.finishing;
+    session.stopping = true;
+    clearTimeout(session.retry);
+    session.finishing = (async () => {
+      try {
+        await session.stopLinuxMedia?.();
+        await stopMedia(session);
+      } finally {
+        if (active === session) {
+          active = null;
+          notify({ running: false, switching: false, pcm: '', capacity: '', mediaStatus: '', error });
+        }
+        try { fs.rmSync(session.dir, { recursive: true, force: true }); } catch {}
+      }
+    })();
+    return session.finishing;
+  }
+
+  async function close() {
     if (!active) return;
     const session = active;
     session.stopping = true;
     clearTimeout(session.retry);
-    session.child.stdin?.end();
-    // Diagnostic WAV playback has no control pipe. A stalled WASAPI stream has a short deadline.
-    const kill = setTimeout(() => session.child.kill(), session.demo ? 0 : 800);
-    return session.closed.finally(() => clearTimeout(kill));
+    await stopEngine(session);
+    await finishSession(session);
   }
 
   function startMedia(session) {
-    const child = spawn(mediaEngine, ['--telemetry-file', 'media.json'], {
+    const child = spawnChild(mediaEngine, ['--telemetry-file', 'media.json'], {
       cwd: session.dir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
     session.mediaChild = child;
@@ -93,6 +124,112 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
     await session.mediaClosed.finally(() => clearTimeout(kill));
   }
 
+  function announceReady(session, instance, error = '') {
+    if (active !== session || session.stopping || session.instance !== instance || instance.exited) return;
+    // Keep the media controller (including ownership of a paused player) alive across switches.
+    if (!session.demo && !session.mediaClosed) {
+      if (linux) session.stopLinuxMedia ??= startLinuxMedia(session.dir, (status) => {
+        if (active === session && !session.stopping) notify({ mediaStatus: status });
+      });
+      else startMedia(session);
+    }
+    notify({ pcm: instance.pcm, capacity: instance.capacity || '', running: true, switching: false, error });
+  }
+
+  function launchEngine(session, renderer) {
+    const args = [...session.args];
+    if (linux && process.env.TAS_HRTF_SOFA) args.push('--sofa', process.env.TAS_HRTF_SOFA);
+    if (!linux && renderer === 'binaural') args.push('--sofa', path.resolve(process.env.TAS_HRTF_SOFA || path.join(engineDir, 'default.sofa')));
+    const child = spawnChild(engine, args, { cwd: session.dir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const instance = { child, renderer, pcm: '', capacity: '', exited: false, stopping: false };
+    session.instance = instance;
+    child.stdin.on('error', () => {});
+    let failure = '';
+    let pending = '';
+    let resolveReady;
+    instance.ready = new Promise((resolve) => { resolveReady = resolve; });
+    const current = () => active === session && session.instance === instance && !session.stopping && !instance.stopping;
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      pending += chunk;
+      let end;
+      while ((end = pending.indexOf('\n')) !== -1) {
+        const line = pending.slice(0, end).trim();
+        pending = pending.slice(end + 1);
+        if (!current()) continue;
+        if (line.startsWith('Desktop PCM:') || (session.diagnostic && line.startsWith('Activated discrete objects:'))) {
+          instance.pcm = line.startsWith('Desktop PCM:') ? line.slice('Desktop PCM:'.length).trim() : line;
+          resolveReady({ ok: true });
+          if (!session.switching) announceReady(session, instance);
+        }
+        if (line.startsWith('Desktop capacity:')) {
+          instance.capacity = line.slice('Desktop capacity:'.length).trim();
+          if (!session.switching) notify({ capacity: instance.capacity });
+        }
+      }
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { failure = (failure + chunk).slice(-4000); });
+    child.on('error', (error) => { failure = error.message; });
+    instance.closed = new Promise((resolve) => child.once('close', async (code) => {
+      instance.exited = true;
+      const firstError = failure.split(/\r?\n/).find((line) => line.startsWith('Error:')) ?? failure.trim();
+      const error = session.stopping || instance.stopping || code === 0 ? '' : firstError || `Audio engine stopped (code ${code}).`;
+      resolveReady({ ok: false, error: error || 'Audio engine closed before it was ready.' });
+      try {
+        // A switch replaces only the native renderer, not the session directory or media helper.
+        if (active === session && session.instance === instance && !session.switching)
+          await finishSession(session, error);
+      } finally { resolve(); }
+    }));
+    return instance;
+  }
+
+  async function waitUntilReady(instance) {
+    let timeout;
+    try {
+      const result = await Promise.race([instance.ready, new Promise((resolve) => {
+        timeout = setTimeout(() => resolve({ ok: false, error: 'Audio renderer did not become ready.' }), switchTimeout);
+      })]);
+      if (!result.ok || instance.exited) throw Error(result.error || 'Audio renderer disconnected.');
+    } finally { clearTimeout(timeout); }
+  }
+
+  function switchRenderer(renderer) {
+    return run(async () => {
+      if (linux || !['windows', 'binaural'].includes(renderer)) throw Error('Invalid Windows spatial renderer.');
+      const session = active;
+      if (!session || session.demo || session.stopping) throw Error('Start live audio before switching the renderer.');
+      const previous = session.instance.renderer;
+      if (previous === renderer) return { renderer, error: '' };
+      session.switching = true;
+      notify({ switching: true, pcm: '', capacity: '', error: '' });
+      try {
+        await stopEngine(session);
+        const instance = launchEngine(session, renderer);
+        await waitUntilReady(instance);
+        session.switching = false;
+        announceReady(session, instance);
+        return { renderer, error: '' };
+      } catch (error) {
+        await stopEngine(session);
+        // If an endpoint has no spatial objects or a SOFA file is missing, recover the previous mode.
+        try {
+          const restored = launchEngine(session, previous);
+          await waitUntilReady(restored);
+          session.switching = false;
+          const warning = `Could not switch renderer: ${error.message} Restored the previous renderer.`;
+          announceReady(session, restored, warning);
+          return { renderer: previous, error: warning };
+        } catch (restoreError) {
+          await stopEngine(session);
+          session.switching = false;
+          const warning = `Could not switch renderer: ${error.message} Could not restore audio: ${restoreError.message}`;
+          await finishSession(session, warning);
+          throw Error(warning);
+        }
+      }
+    });
+  }
+
   function start({ input, output, profile, pose, media, spatialRenderer = 'windows', diagnostic = false, speakerPreview = false }) {
     const preview = diagnostic || speakerPreview;
     return run(async () => {
@@ -103,11 +240,9 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
       await close();
       const capture = endpoints.find((entry) => entry.deviceId === input);
       if (linux && !preview && !capture?.monitor) throw Error('Choose a playback device with a monitor source.');
-      const session = { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'TruckAudioSim-')), written: new Map(), demo: preview };
+      const session = { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'TruckAudioSim-')), written: new Map(), demo: preview, diagnostic };
       try {
         const args = [linux ? '--output' : '--output-id', output];
-        if (linux && process.env.TAS_HRTF_SOFA) args.push('--sofa', process.env.TAS_HRTF_SOFA);
-        if (!linux && binaural) args.push('--sofa', path.resolve(process.env.TAS_HRTF_SOFA || path.join(engineDir, 'default.sofa')));
         if (diagnostic) args.push('--channel-test', '--wav', demo);
         else {
           write(session, 'preset.json', profile);
@@ -133,47 +268,11 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
           } else if (linux) args.push('--input', capture.monitor, '--mask', String(capture.mask));
           else args.push('--input-id', input, '--edit-live');
         }
-        const child = spawn(engine, args, { cwd: session.dir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-        session.child = child;
-        child.stdin.on('error', () => {});
+        session.args = args;
         active = session;
-        let failure = '';
-        let pending = '';
-        const report = (message) => { if (active === session && !session.stopping) notify(message); };
-        child.stdout.setEncoding('utf8').on('data', (chunk) => {
-          pending += chunk;
-          let end;
-          while ((end = pending.indexOf('\n')) !== -1) {
-            const line = pending.slice(0, end).trim();
-            pending = pending.slice(end + 1);
-            if (line.startsWith('Desktop PCM:')) {
-              if (active === session && !session.stopping && !session.demo && !session.mediaClosed) {
-                if (linux) session.stopLinuxMedia ??= startLinuxMedia(session.dir, (status) => report({ mediaStatus: status }));
-                else startMedia(session);
-              }
-              report({ pcm: line.slice('Desktop PCM:'.length).trim(), running: true });
-            }
-            if (line.startsWith('Desktop capacity:')) report({ capacity: line.slice('Desktop capacity:'.length).trim() });
-            if (diagnostic && line.startsWith('Activated discrete objects:')) report({ pcm: line, running: true });
-          }
-        });
-        child.stderr.setEncoding('utf8').on('data', (chunk) => { failure = (failure + chunk).slice(-4000); });
-        child.on('error', (error) => { failure = error.message; });
-        session.closed = new Promise((resolve) => child.once('close', async (code) => {
-          const firstError = failure.split(/\r?\n/).find((line) => line.startsWith('Error:')) ?? failure.trim();
-          const error = session.stopping || code === 0 ? '' : firstError || `Audio engine stopped (code ${code}).`;
-          session.stopping = true;
-          clearTimeout(session.retry);
-          await session.stopLinuxMedia?.();
-          await stopMedia(session);
-          if (active === session) {
-            active = null;
-            notify({ running: false, pcm: '', capacity: '', mediaStatus: '', error });
-          }
-          try { fs.rmSync(session.dir, { recursive: true, force: true }); } catch {}
-          resolve();
-        }));
+        launchEngine(session, binaural ? 'binaural' : 'windows');
       } catch (error) {
+        if (active === session) active = null;
         fs.rmSync(session.dir, { recursive: true, force: true });
         throw error;
       }
@@ -211,5 +310,5 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
     flush(active);
   }
 
-  return { devices, start, update, stop: () => run(close), close };
+  return { devices, start, switchRenderer, update, stop: () => run(close), close };
 }

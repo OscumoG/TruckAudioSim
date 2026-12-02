@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('aux', {
   spatialDevices: () => ipcRenderer.invoke('spatial:devices'),
   startSpatial: (options) => ipcRenderer.invoke('spatial:start', options),
   stopSpatial: () => ipcRenderer.invoke('spatial:stop'),
+  switchSpatialRenderer: (renderer) => ipcRenderer.invoke('spatial:switch-renderer', renderer),
   updateSpatial: (update) => ipcRenderer.send('spatial:update', update),
   onSpatialStatus: (listener) => ipcRenderer.on('spatial:status', (_event, status) => listener(status)),
   openVolumeMixer: () => ipcRenderer.invoke('spatial:mixer'),

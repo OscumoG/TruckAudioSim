@@ -345,6 +345,7 @@ const audio = createSpatialAudio(engineDir, demoDir, (status) => toWindow('spati
 ipcMain.handle('spatial:devices', () => audio.devices());
 ipcMain.handle('spatial:start', (_event, options) => audio.start(options));
 ipcMain.handle('spatial:stop', () => audio.stop());
+ipcMain.handle('spatial:switch-renderer', (_event, renderer) => audio.switchRenderer(renderer));
 ipcMain.on('spatial:update', (_event, update) => audio.update(update));
 ipcMain.handle('spatial:mixer', () => {
   if (!linux) return shell.openExternal('ms-settings:apps-volume');

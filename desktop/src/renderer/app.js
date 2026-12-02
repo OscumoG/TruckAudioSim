@@ -531,11 +531,35 @@ const actions = {
     saveSettings();
     render();
   },
-  setSpatialRenderer(value) {
-    if (linux || state.audioMode || state.pendingStart) return;
-    state.settings = normalizeSettings({ ...state.settings, spatialRenderer: value });
-    saveSettings();
+  async setSpatialRenderer(value) {
+    if (linux || state.pendingStart || speakerTest || (state.audioMode && state.audioMode !== 'live')) return;
+    const previous = state.settings.spatialRenderer;
+    const next = normalizeSettings({ spatialRenderer: value }).spatialRenderer;
+    if (next === previous) return;
+    state.settings = { ...state.settings, spatialRenderer: next };
+    if (!state.audioMode) {
+      saveSettings();
+      render();
+      return;
+    }
+    state.pendingStart = true;
+    state.audioStatus = { ...state.audioStatus, switching: true, pcm: '', capacity: '', error: '' };
     render();
+    try {
+      const result = await window.aux.switchSpatialRenderer(next);
+      state.settings = { ...state.settings, spatialRenderer: result.renderer };
+      if (result.error) state.audioStatus = { ...state.audioStatus, error: result.error };
+    } catch (error) {
+      state.settings = { ...state.settings, spatialRenderer: previous };
+      state.audioStatus = { ...state.audioStatus, error: error.message };
+    } finally {
+      state.pendingStart = false;
+      state.audioStatus = { ...state.audioStatus, switching: false };
+      lastSpatial = '';
+      updateSpatial();
+      saveSettings();
+      render();
+    }
   },
   refreshAudioDevices,
   startAudio: () => startAudio(),

@@ -1,3 +1,9 @@
+# v0.27.1 — cambio de motor espacial durante la reproducción
+
+- El selector **Spatial renderer** de Windows permanece disponible durante el audio en vivo. Cambia el proceso de salida automáticamente, sin Stop ni Start manuales.
+- Conserva la sesión de cámara, perfiles, volumen y controlador multimedia (incluida una pausa de Spotify/VLC controlada por la electrónica). Si falla el nuevo motor, intenta restaurar el anterior.
+- Puede haber un breve corte de audio durante la transición. Añadidas pruebas de cambio, recuperación y cierre mediante procesos simulados.
+
 # v0.27.0 — selector de audio espacial en Windows
 
 - **Spatial renderer** permite usar el proveedor de Windows (Dolby Atmos, Sonic, DTS) o el mismo motor HRTF SOFA de Linux.
