@@ -40,6 +40,11 @@
 #include "spatial_mix.hpp"
 #include "channel_layout.hpp"
 #include "route_guard.hpp"
+#ifdef TAS_WINDOWS_BINAURAL
+#include "binaural.hpp"
+#include "wav_writer.hpp"
+#include <array>
+#endif
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr, const char* what){
@@ -76,7 +81,7 @@ struct Voice{
  float peak=0.0f;
 };
 struct Options{
- std::string preset,wav,poseFile;
+ std::string preset,wav,poseFile,sofa,renderFile;
  tas::Pose pose;
  bool probe=false,live=false,listDevices=false,smokeTest=false,channelTest=false,requireSpatial=false;
  bool editLive=false;
@@ -96,6 +101,8 @@ void usage(){
  "                [--head-y 0] [--head-z 0] [--pose-file camera-pose.json]\n"
  "WAV: stereo / 2.1 / 5.1(side/back) / 7.1, PCM16 or float32, 48000 Hz.\n"
  "Choose Windows Sonic, Dolby Atmos or DTS on the *physical* audio device.\n"
+ "For TruckAudioSim HRTF, add --sofa PATH to the endpoint or WAV mode.\n"
+ "Offline binaural WAV: --sofa PATH --wav WAV --render WAV --preset JSON (or --channel-test).\n"
  "--output-index selects the PHYSICAL output: never choose the captured virtual endpoint.\n"
  "For --live: start tas_stream_sender.exe --wav audio_48k.wav in a separate console.\n"
  "--channel-test maps 2.0 / 2.1 / 5.1 / 7.1 PCM to distinct spatial objects.\n"
@@ -128,6 +135,8 @@ Options parseArgs(int argc,wchar_t**argv){
   const std::string v=utf8(argv[++i]);
   if(k=="--preset")o.preset=v;
   else if(k=="--wav")o.wav=v;
+  else if(k=="--sofa")o.sofa=v;
+  else if(k=="--render")o.renderFile=v;
   else if(k=="--yaw" || k=="--head-x" || k=="--head-y" || k=="--head-z"){
    hasInitialPose=true;
    const float value=std::stof(v);
@@ -162,18 +171,24 @@ Options parseArgs(int argc,wchar_t**argv){
  if(o.requireSpatial && !o.smokeTest && !o.channelTest)
   throw std::runtime_error("--require-spatial is only valid with --smoke-test or --channel-test");
  const int sourceCount=int(!o.wav.empty())+int(o.live)+int(endpointInput);
+ if(!o.renderFile.empty() && (o.sofa.empty() || o.wav.empty() || endpointInput || o.live ||
+    o.probe || o.listDevices || o.smokeTest || o.outputIndex || !o.outputId.empty()))
+  throw std::runtime_error("--render requires --sofa and --wav without a physical endpoint");
+ if(!o.sofa.empty() && (o.live || o.probe || o.listDevices || o.smokeTest || o.requireSpatial))
+  throw std::runtime_error("--sofa supports WASAPI endpoint capture or WAV playback/rendering");
  if(o.channelTest){
-  if(o.smokeTest || o.live || endpointInput || o.probe || o.listDevices || !o.preset.empty() || !o.poseFile.empty() || hasInitialPose || o.wav.empty())
+  if(o.smokeTest || o.live || endpointInput || o.probe || o.listDevices || !o.preset.empty() ||
+     (o.sofa.empty() && (!o.poseFile.empty() || hasInitialPose)) || o.wav.empty())
    throw std::runtime_error("--channel-test requires --wav and an explicit physical output; no preset, live source or pose options");
-  if(!o.outputIndex && o.outputId.empty())
-   throw std::runtime_error("--channel-test requires an explicit physical --output-index or --output-id");
+  if(o.renderFile.empty() && !o.outputIndex && o.outputId.empty())
+   throw std::runtime_error("--channel-test requires a physical output or an offline --render");
  }
  if(o.smokeTest){
   if(o.wav.empty() || o.live || endpointInput || o.probe || o.listDevices || !o.preset.empty() || !o.poseFile.empty() || hasInitialPose)
    throw std::runtime_error("--smoke-test requires a stereo --wav and supplies its own moving source");
   if(!o.outputIndex && o.outputId.empty())
    throw std::runtime_error("--smoke-test requires an explicit physical --output-index or --output-id");
- }else if(!o.probe && !o.listDevices && (o.preset.empty() || sourceCount!=1))
+ }else if(!o.channelTest && !o.probe && !o.listDevices && (o.preset.empty() || sourceCount!=1))
   throw std::runtime_error("--preset is required with one source: --wav, --live, or an input endpoint");
  if(!std::isfinite(o.pose.yawDegrees)||std::fabs(o.pose.yawDegrees)>36000 ||
     !std::isfinite(o.pose.head.x)||!std::isfinite(o.pose.head.y)||!std::isfinite(o.pose.head.z)||
@@ -255,12 +270,183 @@ size_t playStereoFallback(IMMDevice* device,tas::WavReader& wav){
  return totalFrames;
 }
 
+#ifdef TAS_WINDOWS_BINAURAL
+// Reuse the same SOFA convolution, per-speaker DSP and cabin acoustics as Linux.
+// Only the capture/playback transport is Windows-specific.
+int renderBinauralWav(const Options& opt){
+ tas::WavReader wav(opt.wav);
+ tas::Binaural engine(opt.sofa.c_str(),wav.sampleRate(),wav.channels(),wav.channelMask(),opt.channelTest);
+ engine.setProfile(opt.channelTest ? tas::makeChannelTestProfile(wav.channels(),wav.channelMask())
+                                  : loadDesktopProfile(opt.preset));
+ auto pose=opt.pose;
+ if(!opt.poseFile.empty())pose=tas::loadPoseFile(opt.poseFile);
+ if(opt.channelTest)pose.head={0,0,0};
+ tas::WavWriter output(opt.renderFile,tas::StreamFormat{2,wav.sampleRate(),tas::kStereo});
+ std::vector<float> samples;
+ std::array<float,tas::kBinauralBlock*2> stereo{};
+ while(const auto frames=wav.readFrames(tas::kBinauralBlock,samples)){
+  engine.render(samples,frames,pose,stereo.data());
+  output.write(stereo.data(),frames);
+ }
+ output.finalize();
+ return 0;
+}
+
+int runBinaural(const Options& opt,IMMDeviceEnumerator* devices,IMMDevice* device){
+ constexpr UINT32 block=static_cast<UINT32>(tas::kBinauralBlock);
+ std::unique_ptr<tas::EndpointLoopback> loopback;
+ std::unique_ptr<tas::WavReader> wav;
+ if(opt.inputIndex || !opt.inputId.empty()){
+  auto input=tas::selectRenderDevice(devices,opt.inputIndex,opt.inputId);
+  if(tas::renderDeviceId(input.Get())==tas::renderDeviceId(device))
+   throw std::runtime_error("AUDIO LOOP BLOCKED: choose different input and output endpoints");
+  loopback=std::make_unique<tas::EndpointLoopback>(input.Get());
+ }else wav=std::make_unique<tas::WavReader>(opt.wav);
+ const uint16_t channels=loopback?loopback->format().channels:wav->channels();
+ const uint32_t mask=loopback?loopback->format().channelMask:wav->channelMask();
+ const uint32_t rate=loopback?loopback->format().sampleRate:wav->sampleRate();
+ if(rate!=48000)throw std::runtime_error("TruckAudioSim HRTF requires 48000 Hz PCM");
+ tas::Binaural engine(opt.sofa.c_str(),rate,channels,mask,opt.channelTest);
+ auto readProfile=[&](){
+  std::ifstream file(std::filesystem::path(std::u8string(opt.preset.begin(),opt.preset.end())),std::ios::binary);
+  if(!file)throw std::runtime_error("Cannot open live preset");
+  return std::string(std::istreambuf_iterator<char>(file),{});
+ };
+ std::string profileText;
+ if(opt.channelTest)engine.setProfile(tas::makeChannelTestProfile(channels,mask));
+ else{
+  profileText=readProfile();
+  engine.setProfile(tas::parseProfileText(profileText,true));
+ }
+ tas::Pose current=opt.pose,target=opt.pose;
+ if(!opt.poseFile.empty())try{current=target=tas::loadPoseFile(opt.poseFile);}catch(const std::exception&){}
+ if(opt.channelTest)current.head=target.head={0,0,0};
+ WinEvent ready;
+ ComPtr<IAudioClient> audio;
+ auto activate=[&](){
+  audio.Reset();
+  check(device->Activate(__uuidof(IAudioClient),CLSCTX_INPROC_SERVER,nullptr,
+        reinterpret_cast<void**>(audio.GetAddressOf())),"WASAPI binaural activation");
+ };
+ activate();
+ WAVEFORMATEX format{};
+ format.wFormatTag=WAVE_FORMAT_IEEE_FLOAT;
+ format.nChannels=2;
+ format.nSamplesPerSec=rate;
+ format.wBitsPerSample=32;
+ format.nBlockAlign=2*sizeof(float);
+ format.nAvgBytesPerSec=rate*format.nBlockAlign;
+ const DWORD flags=AUDCLNT_STREAMFLAGS_EVENTCALLBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|
+                   AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+ auto initialize=[&](){return audio->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,0,0,&format,nullptr);};
+ bool raw=false;
+ ComPtr<IAudioClient2> audio2;
+ if(SUCCEEDED(audio.As(&audio2))){
+  AudioClientProperties properties{};
+  properties.cbSize=sizeof(properties);
+  properties.eCategory=AudioCategory_Media;
+  properties.Options=AUDCLNT_STREAMOPTIONS_RAW;
+  if(SUCCEEDED(audio2->SetClientProperties(&properties)))raw=SUCCEEDED(initialize());
+ }
+ audio2.Reset();
+ if(!raw){
+  // Some drivers reject RAW or conversion in RAW mode. Keep a usable shared
+  // stereo stream, but warn rather than silently promise unprocessed output.
+  activate();
+  check(initialize(),"WASAPI binaural shared stereo initialization");
+ }
+ check(audio->SetEventHandle(ready.handle),"WASAPI binaural SetEventHandle");
+ ComPtr<IAudioRenderClient> render;
+ check(audio->GetService(IID_PPV_ARGS(&render)),"WASAPI binaural IAudioRenderClient");
+ UINT32 capacity=0;
+ check(audio->GetBufferSize(&capacity),"WASAPI binaural GetBufferSize");
+ if(!capacity)throw std::runtime_error("Empty WASAPI binaural buffer");
+ const ConsoleInterrupt consoleInterrupt{loopback!=nullptr};
+ if(loopback)loopback->start();
+ // Fixed HRTF blocks are independent of WASAPI's variable callback size.
+ std::array<float,block*2> stereo{};
+ std::vector<float> samples,output;
+ output.reserve(static_cast<size_t>(capacity)*2);
+ size_t offset=block,valid=block;
+ bool finished=false;
+ uint64_t total=0;
+ auto lastPoll=std::chrono::steady_clock::time_point{};
+ auto fill=[&](UINT32 requested){
+  output.clear();
+  while(output.size()/2<requested){
+   if(offset==valid){
+    if(finished)break;
+    const size_t frames=loopback?loopback->readFrames(block,samples):wav->readFrames(block,samples);
+    if(!loopback && !frames){finished=true;break;}
+    if(frames>block)throw std::runtime_error("Invalid binaural input block");
+    auto audible=target;
+    if(!audible.electronicsOn){audible.volume=0;audible.electronicsOn=true;}
+    current=tas::smoothPose(current,audible,0.12f);
+    engine.render(samples,frames,current,stereo.data());
+    total+=frames;
+    offset=0;
+    valid=loopback?block:frames;
+   }
+   const size_t count=std::min<size_t>(valid-offset,requested-output.size()/2);
+   output.insert(output.end(),stereo.begin()+offset*2,stereo.begin()+(offset+count)*2);
+   offset+=count;
+  }
+  const UINT32 frames=static_cast<UINT32>(output.size()/2);
+  if(frames){
+   BYTE* buffer=nullptr;
+   check(render->GetBuffer(frames,&buffer),"WASAPI binaural GetBuffer");
+   std::memcpy(buffer,output.data(),output.size()*sizeof(float));
+   check(render->ReleaseBuffer(frames,0),"WASAPI binaural ReleaseBuffer");
+  }
+ };
+ fill(capacity);
+ check(audio->Start(),"WASAPI binaural Start");
+ std::cout<<"Desktop PCM: "<<channels<<" channels, "<<rate
+          <<" Hz; TruckAudioSim HRTF stereo ("
+          <<(raw?"WASAPI RAW":"shared output; disable Windows Spatial Sound to avoid double processing")<<")\n"<<std::flush;
+ while(!stopRequested.load(std::memory_order_relaxed)){
+  if(WaitForSingleObject(ready.handle,3000)!=WAIT_OBJECT_0)
+   throw std::runtime_error("WASAPI binaural audio timed out or device was disconnected");
+  const auto now=std::chrono::steady_clock::now();
+  if(now-lastPoll>=std::chrono::milliseconds(15)){
+   lastPoll=now;
+   const HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+   if(opt.editLive && GetFileType(input)==FILE_TYPE_PIPE &&
+      !PeekNamedPipe(input,nullptr,0,nullptr,nullptr,nullptr) && GetLastError()==ERROR_BROKEN_PIPE)break;
+   if(!opt.poseFile.empty())try{target=tas::loadPoseFile(opt.poseFile);}catch(const std::exception&){}
+   if(opt.editLive)try{
+    auto text=readProfile();
+    if(text!=profileText){engine.setProfile(tas::parseProfileText(text,true));profileText=std::move(text);}
+   }catch(const std::exception&){}
+  }
+  UINT32 padding=0;
+  check(audio->GetCurrentPadding(&padding),"WASAPI binaural GetCurrentPadding");
+  if(padding>capacity)throw std::runtime_error("Invalid WASAPI binaural padding");
+  if(finished && !padding)break;
+  if(!finished && capacity>padding)fill(capacity-padding);
+ }
+ check(audio->Stop(),"WASAPI binaural Stop");
+ std::cout<<"Finished ("<<total<<" input frames consumed).\n";
+ return 0;
+}
+#endif
+
 int run(const Options& opt){
+ if(!opt.sofa.empty()){
+#ifdef TAS_WINDOWS_BINAURAL
+  if(!opt.renderFile.empty())return renderBinauralWav(opt);
+#else
+  throw std::runtime_error("This Windows build does not include TruckAudioSim HRTF");
+#endif
+ }
  ScopedCom com;
  ComPtr<IMMDeviceEnumerator> devices;
  check(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&devices)),"MMDeviceEnumerator");
  if(opt.listDevices){tas::printRenderDevices(devices.Get());return 0;}
  ComPtr<IMMDevice> device=tas::selectRenderDevice(devices.Get(),opt.outputIndex,opt.outputId);
+#ifdef TAS_WINDOWS_BINAURAL
+ if(!opt.sofa.empty())return runBinaural(opt,devices.Get(),device.Get());
+#endif
  std::unique_ptr<tas::WavReader> wav;
  if(opt.smokeTest || opt.channelTest){
   wav=std::make_unique<tas::WavReader>(opt.wav);

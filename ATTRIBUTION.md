@@ -16,3 +16,5 @@
   under the Microsoft Public License. The complete license is included in
   `driver/sysvad/LICENSE-MS-PL.txt` and covers the derived driver binary.
   TruckAudioSim user-mode code is licensed separately under MIT.
+
+- The optional Windows binaural renderer uses [libmysofa](https://github.com/hoene/libmysofa) (BSD-3-Clause, including its bundled components) and zlib. The Windows desktop includes their vcpkg copyright notices and the MIT KEMAR normal-pinna SOFA dataset; the dataset's attribution and license metadata are preserved in the original SOFA file.

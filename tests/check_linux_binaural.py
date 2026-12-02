@@ -10,7 +10,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-engine, wav = sys.argv[1:]
+engine, wav = sys.argv[1:3]
+sofa = ['--sofa', sys.argv[3]] if len(sys.argv) > 3 else []
 rate = 48000
 
 
@@ -25,7 +26,7 @@ def render(directory, yaw, speakers=None):
             "truckerAuxPreset": 1, "name": "Volume test", "layout": {"speakers": speakers},
         }), encoding="utf-8")
         mode = ["--preset", str(preset)]
-    subprocess.run([engine, *mode, "--wav", wav, "--pose-file", str(pose),
+    subprocess.run([engine, *sofa, *mode, "--wav", wav, "--pose-file", str(pose),
                     "--render", str(output)], check=True)
     data = output.read_bytes()
     assert data[:4] == b"RIFF" and data[8:12] == b"WAVE"

@@ -300,7 +300,7 @@ async function refreshAudioDevices() {
     state.audioWarnings = [];
     if (!state.inputId) state.audioWarnings.push(linux ? 'Choose TruckAudioSim_Input or another playback device with a monitor.'
       : 'Choose a Windows playback device to capture (for example Steam Streaming Speakers).');
-    if (!state.outputId) state.audioWarnings.push(linux ? 'Choose your headphones or stereo output.' : 'Choose the physical output for Windows Spatial Sound.');
+    if (!state.outputId) state.audioWarnings.push(linux ? 'Choose your headphones or stereo output.' : 'Choose your physical headphones or audio output.');
   } catch (error) {
     state.audioWarnings = [`Cannot list playback devices: ${error.message}`];
   }
@@ -317,6 +317,7 @@ async function startAudio(diagnostic = false, speakerPreview = false) {
   try {
     await window.aux.startSpatial({
       input: state.inputId, output: state.outputId, diagnostic, speakerPreview,
+      spatialRenderer: state.settings.spatialRenderer,
       ...currentAudioState(),
     });
     lastSpatial = '';
@@ -527,6 +528,12 @@ const actions = {
   selectOutput(id) {
     state.outputId = id || null;
     state.settings = { ...state.settings, output: deviceRef(id) };
+    saveSettings();
+    render();
+  },
+  setSpatialRenderer(value) {
+    if (linux || state.audioMode || state.pendingStart) return;
+    state.settings = normalizeSettings({ ...state.settings, spatialRenderer: value });
     saveSettings();
     render();
   },
@@ -1146,6 +1153,7 @@ function render() {
     devices: state.devices,
     inputId: state.inputId,
     outputId: state.outputId,
+    spatialRenderer: state.settings.spatialRenderer,
     audioMode: state.audioMode,
     audioStatus: state.audioStatus,
     pendingStart: state.pendingStart,

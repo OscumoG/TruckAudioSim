@@ -33,13 +33,13 @@ La edición Linux x86-64 usa PipeWire o PulseAudio y audio binaural para auricul
 
 ## Instalar en Windows
 
-1. Descarga el instalador cuando esté disponible en [Releases](https://github.com/OscumoG/TruckAudioSim/releases). Ejecuta `TruckAudioSim-v0.26.0-Setup-Windows-x64.exe` en Windows 10 u 11 de 64 bits y abre **TruckAudioSim** desde Inicio. El instalador beta está sin firma digital.
+1. Descarga el instalador cuando esté disponible en [Releases](https://github.com/OscumoG/TruckAudioSim/releases). Ejecuta `TruckAudioSim-v0.27.0-Setup-Windows-x64.exe` en Windows 10 u 11 de 64 bits y abre **TruckAudioSim** desde Inicio. El instalador beta está sin firma digital.
 2. Con el juego cerrado, abre **Camera → Install ETS2 / ATS plugins…** y selecciona la carpeta del juego. Si necesitas copiar los DLL manualmente, están en la carpeta `plugin` de TruckAudioSim. Coloca `scs-telemetry.dll` y `trucker_aux_camera.dll` en `bin\win_x64\plugins\` del juego.
 3. Abre el juego y acepta el aviso de funciones avanzadas del SDK. En TruckAudioSim selecciona **Camera → Mode → Raw Camera** para seguir la vista dentro y fuera de la cabina.
 
 ## Configurar el audio
 
-1. Activa **Dolby Atmos para auriculares**, **Windows Sonic** o **DTS Headphone:X** en la salida física de Windows. La aplicación usa el proveedor espacial que tengas activo.
+1. En **Audio → Spatial renderer**, elige **Windows Spatial Sound (system selected)** para usar Dolby Atmos, Windows Sonic o DTS Headphone:X activos en Windows, o **TruckAudioSim HRTF (binaural)** para usar la misma convolución SOFA que en Linux. Este modo usa auriculares y no necesita un proveedor espacial de Windows; intenta usar WASAPI RAW. Si no está disponible, desactiva el sonido espacial y las mejoras del dispositivo para evitar procesamiento doble. Detén el audio antes de cambiar de motor. La selección se guarda.
 2. En el mezclador de Windows, dirige el reproductor a un dispositivo de reproducción disponible. Desde v0.23.4, WASAPI convierte automáticamente la frecuencia de captura a 48 kHz para el motor espacial. Esto permite usar dispositivos configurados a 96 o 192 kHz si su controlador admite la conversión en modo compartido. Puedes usar una salida virtual, como **Steam Streaming Speakers**, o una salida física que tengas libre, como **Realtek Digital Output (S/PDIF)**, si Windows la muestra activa y admite captura WASAPI loopback. Deja el audio del juego en tu salida habitual.
 3. En **Audio → Capture from**, selecciona el mismo dispositivo al que enviaste el reproductor. En **Headphones / output**, elige tus auriculares u otra salida física distinta del dispositivo de captura. Pulsa **Start**.
 4. Debajo de **Unused presets**, en **Profile selection**, elige **Choose manually** (predeterminado) para mantener el perfil que selecciones en **Layout → Preset** o en el árbol, incluso al cambiar de vehículo o cerrar el juego. **Select automatically by current vehicle** vuelve a seguir el vehículo de ETS2/ATS. El modo y el último perfil manual se conservan entre sesiones. **Volume** llega al 1000%. Empieza al 100% si antes usabas un valor alto para compensar el nivel de versiones anteriores. A niveles altos, los picos pueden saturar.
@@ -57,16 +57,22 @@ La edición beta incluye el motor y los plugins del juego. El controlador SysVAD
 
 ## Compilar
 
-En Windows, instala Visual Studio 2022 con las herramientas de C++, Windows SDK, CMake, Python 3 y Node.js. Desde la raíz:
+En Windows, instala Visual Studio 2022 con las herramientas de C++, Windows SDK, CMake, Python 3, Node.js y vcpkg. Define `VCPKG_INSTALLATION_ROOT` apuntando a vcpkg. Para compilar y empaquetar ambos motores, desde la raíz:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+& "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install libmysofa:x64-windows-static-md
+$root = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows-static-md"
+$sofa = Get-ChildItem "$root/share" -Recurse -File -Filter MIT_KEMAR_normal_pinna.sofa | Select-Object -First 1
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DTAS_BUILD_WINDOWS_BINAURAL=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md "-DTAS_WINDOWS_SOFA=$($sofa.FullName)"
 cmake --build build --config Release
 python tools/make-demo-wav.py
 python tools/make-channel-identity.py
 ctest --test-dir build -C Release --output-on-failure
 New-Item -ItemType Directory -Force bin-x64
 Copy-Item build/Release/tas_spatial.exe, build/Release/tas_media_control.exe bin-x64/
+Copy-Item $sofa.FullName bin-x64/default.sofa
+Copy-Item "$root/share/libmysofa/copyright" bin-x64/LICENSE-libmysofa.txt
+Copy-Item "$root/share/zlib/copyright" bin-x64/LICENSE-zlib.txt
 cd desktop
 npm ci
 npm test

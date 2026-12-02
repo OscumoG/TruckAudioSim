@@ -11,6 +11,9 @@
 #include <numbers>
 #include <stdexcept>
 #include <span>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 namespace tas {
 namespace {
@@ -96,7 +99,18 @@ struct BinauralState {
      : rate(rate), channels(channels), mask(mask), discrete(discrete), fftSize(kBinauralBlock),
        sofa(nullptr, mysofa_close) {
   int error = 0;
+#ifdef _WIN32
+  // libmysofa's narrow fopen does not reliably support Unicode Windows paths.
+  std::ifstream source(std::filesystem::path(std::u8string(path,path+std::char_traits<char>::length(path))),std::ios::binary|std::ios::ate);
+  const auto length=source.tellg();
+  if(length<=0 || length>64*1024*1024)throw std::runtime_error("Cannot read SOFA HRTF: "+std::string(path));
+  std::vector<char> data(static_cast<size_t>(length));
+  source.seekg(0);
+  if(!source.read(data.data(),static_cast<std::streamsize>(data.size())))throw std::runtime_error("Cannot read complete SOFA HRTF");
+  sofa.reset(mysofa_open_data(data.data(),static_cast<long>(data.size()),static_cast<float>(rate),&impulseLength,&error));
+#else
   sofa.reset(mysofa_open(path, static_cast<float>(rate), &impulseLength, &error));
+#endif
   if (!sofa || impulseLength <= 0 || impulseLength > 8192)
    throw std::runtime_error("Cannot load SOFA HRTF: " + std::string(path) + " (code " + std::to_string(error) + ")");
   const size_t historyNeeded = impulseLength + rate*kMaxDelaySeconds + 1;

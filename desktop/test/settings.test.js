@@ -7,7 +7,7 @@ const NO_CONTROLS = { next: ['key:190'], previous: ['key:188'], auto: ['key:191'
 
 test('normalizeSettings: defaults', () => {
   assert.deepEqual(normalizeSettings(undefined), {
-    version: 1, source: 'input', input: null, output: null, muteWhen: 'electric', electricPlayer: 'spotify', pauseBehavior: 'vehicle', matchLoudness: true,
+    version: 1, source: 'input', spatialRenderer: 'windows', input: null, output: null, muteWhen: 'electric', electricPlayer: 'spotify', pauseBehavior: 'vehicle', matchLoudness: true,
     turnLook: TURN_LOOK_OFF, volume: 1, controls: NO_CONTROLS, voice: 'system', voiceVolume: 1, profileSelectionMode: 'manual', manualPresetKey: null, layers: {}, headFrom: 'game', axisLocks: { game: { yaw: false, pitch: false, roll: true }, vr: { yaw: false, pitch: false, roll: false }, telemetry: { yaw: false, pitch: false, roll: true } },
   });
 });
@@ -35,7 +35,7 @@ test('normalizeSettings keeps valid devices and drops junk', () => {
     matchLoudness: false,
   });
   assert.deepEqual(settings, {
-    version: 1, source: 'file', input: { id: 'cable', label: 'CABLE Output' }, output: null, muteWhen: 'engine', electricPlayer: 'spotify', pauseBehavior: 'muted', matchLoudness: false,
+    version: 1, source: 'file', spatialRenderer: 'windows', input: { id: 'cable', label: 'CABLE Output' }, output: null, muteWhen: 'engine', electricPlayer: 'spotify', pauseBehavior: 'muted', matchLoudness: false,
     turnLook: TURN_LOOK_OFF, volume: 1, controls: NO_CONTROLS, voice: 'system', voiceVolume: 1, profileSelectionMode: 'manual', manualPresetKey: null, layers: {}, headFrom: 'game', axisLocks: { game: { yaw: false, pitch: false, roll: true }, vr: { yaw: false, pitch: false, roll: false }, telemetry: { yaw: false, pitch: false, roll: true } },
   });
   assert.equal(normalizeSettings({ source: 'radio' }).source, 'input');
@@ -117,4 +117,10 @@ test('normalizeSettings: extra layers by preset key, their own audio and volume 
     input: null, output: null, volume: 1, muteWhen: 'never', pauseBehavior: 'active', controls: { volumeUp: [], volumeDown: [], mute: [] }, open: false,
   });
   assert.deepEqual(normalizeSettings({ layers: [1] }).layers, {});
+});
+
+test('Windows spatial renderer is opt-in, validated and persisted', () => {
+  assert.equal(normalizeSettings({}).spatialRenderer, 'windows');
+  assert.equal(normalizeSettings({ spatialRenderer: 'invalid' }).spatialRenderer, 'windows');
+  assert.equal(normalizeSettings(normalizeSettings({ spatialRenderer: 'binaural' })).spatialRenderer, 'binaural');
 });

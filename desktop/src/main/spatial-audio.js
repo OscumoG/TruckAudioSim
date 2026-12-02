@@ -93,11 +93,12 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
     await session.mediaClosed.finally(() => clearTimeout(kill));
   }
 
-  function start({ input, output, profile, pose, media, diagnostic = false, speakerPreview = false }) {
+  function start({ input, output, profile, pose, media, spatialRenderer = 'windows', diagnostic = false, speakerPreview = false }) {
     const preview = diagnostic || speakerPreview;
     return run(async () => {
       const present = (id) => endpoints.some((entry) => entry.deviceId === id);
-      if (!present(output)) throw Error(linux ? 'Choose an output for binaural audio.' : 'Choose a Windows output and enable Spatial Sound on it.');
+      const binaural = linux || spatialRenderer === 'binaural';
+      if (!present(output)) throw Error(binaural ? 'Choose your headphones for binaural audio.' : 'Choose a Windows output and enable Spatial Sound on it.');
       if (!preview && (!present(input) || input === output)) throw Error('Choose a capture device different from the output.');
       await close();
       const capture = endpoints.find((entry) => entry.deviceId === input);
@@ -106,6 +107,7 @@ export function createSpatialAudio(engineDir, demoDir, notify) {
       try {
         const args = [linux ? '--output' : '--output-id', output];
         if (linux && process.env.TAS_HRTF_SOFA) args.push('--sofa', process.env.TAS_HRTF_SOFA);
+        if (!linux && binaural) args.push('--sofa', path.resolve(process.env.TAS_HRTF_SOFA || path.join(engineDir, 'default.sofa')));
         if (diagnostic) args.push('--channel-test', '--wav', demo);
         else {
           write(session, 'preset.json', profile);

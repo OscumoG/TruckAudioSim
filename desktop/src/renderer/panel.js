@@ -192,6 +192,9 @@ export function createPanel(root, actions, boundsRoot, linux = false) {
 
   const input = el('select');
   const output = el('select');
+  const spatialRenderer = el('select');
+  spatialRenderer.onchange = () => actions.setSpatialRenderer(spatialRenderer.value);
+  const rendererHint = el('p', { className: 'hint' });
   const cableHint = el('p', { className: 'hint' });
   const audioStatus = el('p', { className: 'hint' });
   const start = el('button', { textContent: 'Start' });
@@ -461,6 +464,7 @@ export function createPanel(root, actions, boundsRoot, linux = false) {
       row('Capture from', input),
       cableHint,
       row('Headphones / output', output),
+      ...(!linux ? [row('Spatial renderer', spatialRenderer), rendererHint] : []),
       el('div', { className: 'inline buttons' }, [start, stop, test]),
       el('div', { className: 'inline buttons' }, [mixer, refresh]),
       audioStatus,
@@ -583,6 +587,14 @@ export function createPanel(root, actions, boundsRoot, linux = false) {
     const captureChoices = linux ? choices.filter(({ value }) => !value || view.devices.some((device) => device.deviceId === value && device.monitor)) : choices;
     fillSelect(input, captureChoices, view.inputId ?? '');
     fillSelect(output, choices, view.outputId ?? '');
+    fillSelect(spatialRenderer, [
+      { value: 'windows', label: 'Windows Spatial Sound (system selected)' },
+      { value: 'binaural', label: 'TruckAudioSim HRTF (binaural)' },
+    ], view.spatialRenderer);
+    spatialRenderer.disabled = Boolean(view.audioMode || view.pendingStart);
+    rendererHint.textContent = view.spatialRenderer === 'binaural'
+      ? 'Uses the same HRTF engine as Linux. Headphones recommended. Disable system Spatial Sound if RAW is unavailable or the sound is processed twice.'
+      : 'Uses your selected Windows spatial provider (Dolby Atmos, Windows Sonic or DTS).';
     const sourceDevice = view.devices.find((device) => device.deviceId === view.inputId);
     cableHint.textContent = sourceDevice ? `Route the source app to “${sourceDevice.label}” in ${linux ? 'pavucontrol (Playback)' : 'Windows Volume mixer'}.` : '';
     cableHint.hidden = !sourceDevice;
@@ -590,7 +602,7 @@ export function createPanel(root, actions, boundsRoot, linux = false) {
     start.disabled = Boolean(view.audioMode) || !view.inputId || !view.outputId || view.inputId === view.outputId;
     test.disabled = Boolean(view.audioMode) || !view.outputId;
     stop.disabled = !view.audioMode || view.pendingStart;
-    audioStatus.textContent = [view.audioStatus.pcm || (view.audioMode ? (linux ? 'Opening binaural audio…' : 'Opening Windows Spatial Sound…') : 'Audio stopped'),
+    audioStatus.textContent = [view.audioStatus.pcm || (view.audioMode ? (linux || view.spatialRenderer === 'binaural' ? 'Opening TruckAudioSim HRTF…' : 'Opening Windows Spatial Sound…') : 'Audio stopped'),
       view.audioStatus.capacity && view.audioStatus.capacity !== 'OK' ? view.audioStatus.capacity : ''].filter(Boolean).join(' · ');
     fillSelect(muteWhen, MUTE_OPTIONS, view.muteWhen);
     fillSelect(electricPlayer, linux ? ELECTRIC_PLAYER_OPTIONS.map((option) => option.value === 'vlc' ? { ...option, label: 'VLC (MPRIS)' } : option) : ELECTRIC_PLAYER_OPTIONS, view.electricPlayer);

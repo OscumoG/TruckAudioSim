@@ -108,6 +108,7 @@ export function normalizeSettings(raw) {
   return {
     version: 1,
     source: src.source === 'file' ? 'file' : 'input',
+    spatialRenderer: src.spatialRenderer === 'binaural' ? 'binaural' : 'windows',
     input: deviceRef(src.input),
     output: deviceRef(src.output),
     // Like a car radio by default: silent while the vehicle's electrics are off.

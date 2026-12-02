@@ -1,3 +1,10 @@
+# v0.27.0 — selector de audio espacial en Windows
+
+- **Spatial renderer** permite usar el proveedor de Windows (Dolby Atmos, Sonic, DTS) o el mismo motor HRTF SOFA de Linux.
+- Se conserva la elección y se aplica al audio en vivo y a las pruebas de bocinas y canales. Detén la reproducción antes de cambiarla.
+- El motor binaural usa WASAPI estéreo, intenta RAW y avisa si es necesario desactivar el procesamiento espacial del sistema. El paquete incluye SOFA y libmysofa.
+- Prueba binaural offline de 7.1, giro de cabeza y volumen individual en Windows, sin hardware de audio.
+
 # v0.26.1 — selección de perfiles
 
 - Selector **Profile selection** debajo de **Unused presets**: selección automática por vehículo o manual.
