@@ -124,7 +124,7 @@ jobs:
       - name: Install build and packaging dependencies
         run: |
           apt-get update
-          apt-get install -y ca-certificates curl git build-essential cmake pkg-config python3 libpulse-dev libmysofa-dev libmysofa1 imagemagick dpkg-dev xz-utils libfuse2 squashfs-tools
+          apt-get install -y ca-certificates curl git build-essential cmake pkg-config python3 libpulse-dev libmysofa-dev libmysofa1 imagemagick dpkg-dev xz-utils libfuse2 squashfs-tools file desktop-file-utils
       - uses: actions/checkout@v4
         with:
           submodules: true
